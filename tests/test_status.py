@@ -169,7 +169,7 @@ class DispatchTests(unittest.TestCase):
                 self.assertEqual(rework["continued_from"], outcome["session_id"])
                 self.assertIn("Wall-clock timeout", previous[-1]["task"])
 
-    def test_worker_step_guard_preserves_thirteenth_step_prior_usage_and_redacts_token(self):
+    def exercise_worker_steps(self, steps):
         with self.fixture() as (_, state):
             run_id = "a" * 32
             run_dir = state / "runs" / run_id
@@ -177,12 +177,14 @@ class DispatchTests(unittest.TestCase):
             credential = "dummy-unit-credential-not-real"
             class Harness:
                 def run(self, task, session_id, on_notification):
-                    for step in range(1, 14):
+                    for step in range(steps):
                         on_notification(event("step/start", session=session_id))
                         on_notification(event("assistant/message", {"usage": USAGE,
                             "message": {"content": [{"type": "text", "text": credential}]},
                             "stream": [{"type": "chunk", "chunk": {"type": "finish", "reason": {"kind": "tool-calls"}}}]}, session=session_id))
                         on_notification(event("step/end", session=session_id))
+                    on_notification(event("turn/end", {"reason": {"kind": "completed"}}, session=session_id))
+                    return SimpleNamespace(finish_reason="completed", final_response="Offline fixture completed")
             @contextmanager
             def harness(options):
                 yield Harness()
@@ -191,13 +193,30 @@ class DispatchTests(unittest.TestCase):
             with patch.object(bridge, "managed_harness", side_effect=harness), patch.object(bridge.sys, "stdin", io.StringIO(json.dumps(request))), redirect_stdout(output):
                 code = bridge.worker()
             result = json.loads(output.getvalue())
-            self.assertEqual(code, 2)
-            self.assertEqual(result["failure_category"], "model_step_guard")
-            self.assertEqual(result["model_steps"], 13)
-            self.assertEqual(result["usage"]["total_tokens"], 240)
-            self.assertEqual(result["last_finish_reason"], "tool-calls")
             self.assertEqual(result["session_id"], "test-session")
             self.assertNotIn(credential, output.getvalue() + (run_dir / "metrics.json").read_text() + (run_dir / "progress.jsonl").read_text())
+            self.assertEqual(json.loads((run_dir / "metrics.json").read_text())["model_steps"], result["model_steps"])
+            return code, result
+
+    def test_worker_completes_beyond_old_limit_and_at_configured_limit(self):
+        for steps in (20, bridge.config()["max_model_steps"]):
+            with self.subTest(steps=steps):
+                code, result = self.exercise_worker_steps(steps)
+                self.assertEqual(code, 0)
+                self.assertTrue(result["model_completed"])
+                self.assertIsNone(result["failure_category"])
+                self.assertEqual(result["model_steps"], steps)
+                self.assertEqual(result["usage"]["total_tokens"], steps * USAGE["totalTokens"])
+                self.assertEqual(result["last_finish_reason"], "completed")
+
+    def test_worker_step_guard_preserves_over_limit_step_prior_usage_and_redacts_token(self):
+        limit = bridge.config()["max_model_steps"]
+        code, result = self.exercise_worker_steps(limit + 1)
+        self.assertEqual(code, 2)
+        self.assertEqual(result["failure_category"], "model_step_guard")
+        self.assertEqual(result["model_steps"], limit + 1)
+        self.assertEqual(result["usage"]["total_tokens"], limit * USAGE["totalTokens"])
+        self.assertEqual(result["last_finish_reason"], "tool-calls")
 
     def test_error_and_result_redaction_includes_nonprefixed_encoded_key(self):
         dummy = "dummy-fixture-credential-not-real"

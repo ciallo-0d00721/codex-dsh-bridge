@@ -122,10 +122,13 @@ class BridgeUnitTests(unittest.TestCase):
         notification = SimpleNamespace(method="session.event", payload={"event": {"type": "step/start"}})
         self.assertEqual(bridge.count_model_step(notification, 0, 12), 1)
 
-    def test_step_guard_rejects_thirteenth_step(self):
+    def test_step_guard_allows_configured_limit_and_rejects_next_step(self):
         notification = SimpleNamespace(method="session.event", payload={"event": {"type": "step/start"}})
+        limit = bridge.config()["max_model_steps"]
+        self.assertEqual(limit, 64)
+        self.assertEqual(bridge.count_model_step(notification, limit - 1, limit), limit)
         with self.assertRaises(bridge.BridgeError):
-            bridge.count_model_step(notification, 12, 12)
+            bridge.count_model_step(notification, limit, limit)
 
     def test_other_events_do_not_consume_step_limit(self):
         for method, event in (("session.status", {}), ("session.event", {"type": "assistant/message"})):

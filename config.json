@@ -8,6 +8,6 @@
   "workspace_root": ".workspaces",
   "timeout_seconds": 600,
   "max_output_tokens_per_request": 393216,
-  "max_model_steps": 12,
+  "max_model_steps": 64,
   "max_task_bytes": 65536
 }

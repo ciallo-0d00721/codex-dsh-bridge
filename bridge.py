@@ -444,7 +444,7 @@ def worker() -> int:
             if notification.method == "session.status":
                 item["status"] = notification.payload.get("status")
             # Atomic, numeric-only checkpoint survives worker termination and a
-            # guard exception. Record the 13th step BEFORE raising the guard.
+            # guard exception. Record the over-limit step BEFORE raising the guard.
             save_json(run_dir / "metrics.json", metrics.snapshot())
             with (run_dir / "progress.jsonl").open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(redact_result(item, key), ensure_ascii=False) + "\n")
