@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="dsh-csrf" content="__DSH_CSRF__">
+  <title>DSH 控制面板</title><link rel="stylesheet" href="/panel.css"><script src="/panel.js" defer></script>
+</head>
+<body>
+<main>
+  <header><div class="brand"><span class="logo">D</span><div><h1>DSH 控制面板</h1><p>任务进度与本机运行设置</p></div></div><span id="connection" class="pill">正在连接</span></header>
+  <div id="notice" role="status" aria-live="polite"></div>
+  <section class="summary" aria-label="最近任务概览">
+    <article class="stat"><span>最近任务</span><strong id="phase">暂无记录</strong><small id="run-id">等待下一次 DSH 任务</small></article>
+    <article class="stat"><span>模型步骤</span><strong id="steps">—</strong><small id="last-event">尚未收到步骤事件</small></article>
+    <article class="stat"><span>本次累计 Token</span><strong id="tokens">—</strong><small id="usage-state">尚未返回用量</small></article>
+    <article class="stat"><span>任务耗时</span><strong id="elapsed">—</strong><small id="timeout">独立的总超时保护</small></article>
+  </section>
+  <div class="columns">
+    <section class="card monitor"><div class="section-heading"><h2>实时数据</h2><span class="subtle">每秒刷新</span></div>
+      <div class="meter-title"><span>模型步骤进度</span><span id="step-percent">—</span></div><progress id="step-progress" max="100" value="0" aria-label="模型步骤进度"></progress>
+      <dl class="usage-grid"><div><dt>未缓存输入</dt><dd id="input">—</dd></div><div><dt>输出</dt><dd id="output">—</dd></div><div><dt>缓存读取</dt><dd id="cache-read">—</dd></div><div><dt>缓存写入</dt><dd id="cache-write">—</dd></div></dl>
+      <div class="context-box"><div class="meter-title"><h3>最近一次上下文占用</h3><span id="context-percent">未知</span></div><progress id="context-progress" max="100" value="0" aria-label="上下文占用"></progress><p id="context-detail">等待运行时报告上下文窗口及输入用量</p><small id="compactions">压缩次数：—</small></div>
+      <p class="help">用量按已返回的响应更新，当前流式生成尚未结算的 Token 不包含在内。累计用量与上下文占用是两项独立数据。</p>
+      <p id="active-settings" class="help">新任务会记录实际使用的设置。</p>
+    </section>
+    <section class="card settings"><div class="section-heading"><h2>运行设置</h2><span class="pill quiet">后续任务生效</span></div>
+      <form id="settings-form">
+        <label for="effort">模型推理强度</label><select id="effort" name="effort"><option value="off">关闭推理 · off</option><option value="low">低 · low</option><option value="high">高 · high</option><option value="max">最高 · max</option></select>
+        <div class="range-label"><label for="threshold">上下文压缩触发比例</label><output id="threshold-value" for="threshold">80%</output></div><input id="threshold" type="range" min="1" max="95" value="80" step="1">
+        <div class="range-label"><label for="retention">压缩后保留原文比例</label><output id="retention-value" for="retention">16%</output></div><input id="retention" type="range" min="1" max="95" value="16" step="1">
+        <p class="help">保留比例按扣除输出预留后的消息预算计算，表示保留的近期原文；较早历史仍可能以摘要存在。保留比例必须低于有效触发线。</p>
+        <div class="preview"><span>有效压缩触发线</span><strong id="effective-trigger">—</strong><span>预计保留近期原文</span><strong id="effective-retained">—</strong></div>
+        <p class="help">有效触发线还受输出预留和压缩余量限制。这里调整本地压缩策略，无法扩大服务端上下文窗口。历史摘要会调用模型，可能增加 Token 费用。</p>
+        <button type="submit" id="save" disabled>保存到本机</button><button type="button" id="reload" class="secondary">重新读取</button>
+        <p id="save-state" class="help" role="status">正在读取设置…</p>
+      </form>
+    </section>
+  </div>
+  <section class="card history"><div class="section-heading"><h2>最近运行</h2><button type="button" id="follow" class="secondary">正在跟随最新任务</button></div><div class="table-scroll"><table><thead><tr><th>任务（最近 30 条）</th><th>状态</th><th>步骤</th><th>累计 Token</th><th>结束原因</th></tr></thead><tbody id="runs"><tr><td colspan="5" class="empty">暂无任务记录</td></tr></tbody></table></div></section>
+  <footer><span>仅本机访问 · 不读取或展示 API Token · 打开面板不产生付费请求</span><span id="fixed-settings">deepseek-flash</span></footer>
+</main>
+</body></html>

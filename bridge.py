@@ -21,6 +21,7 @@ import time
 import uuid
 
 from run_metrics import FIELDS, NETWORK_CODES, RunMetrics, failure_category
+from local_settings import TUNING_KEYS, context_patch, load_tuning, validate_tuning
 
 BASE = Path(__file__).resolve().parent
 STATE = BASE / ".state"
@@ -56,7 +57,7 @@ def count_model_step(notification, current: int, limit: int) -> int:
     return current
 
 
-def config() -> dict:
+def config(*, local: bool = True) -> dict:
     value = json.loads((BASE / "config.json").read_text(encoding="utf-8-sig"))
     if value["provider"] != "deepseek-official":
         raise BridgeError("Only the reviewed official provider is enabled.")
@@ -67,6 +68,10 @@ def config() -> dict:
             raise BridgeError(f"Invalid positive limit: {field}")
     if importlib.metadata.version("deepseek-harness-sdk") != value["sdk_version"]:
         raise BridgeError("Installed SDK does not match the reviewed pinned version.")
+    value.update(validate_tuning({}, value))
+    if local:
+        tuning, _ = load_tuning(STATE, value)
+        value.update(tuning)
     return value
 
 
@@ -319,10 +324,16 @@ def clean_environment() -> dict[str, str]:
 
 
 def harness_options(workspace: Path, home: Path, settings: dict, key: str | None = None) -> dict:
+    # JSON is valid YAML. Each run/diagnostic home owns an immutable patch;
+    # panel changes cannot rewrite the settings of an in-flight task.
+    home.mkdir(parents=True, exist_ok=True)
+    tuning = validate_tuning({key: settings[key] for key in TUNING_KEYS if key in settings}, settings)
+    patch = home / f"context-{uuid.uuid4().hex}.patch.json"
+    save_json(patch, context_patch(tuning))
     return dict(provider=settings["provider"], model=settings["model"],
                 reasoning_effort=settings["reasoning_effort"],
                 max_tokens=settings["max_output_tokens_per_request"], cwd=str(workspace), runtime_cwd=str(workspace),
-                dsh_home=str(home), dsh_bin=str(BASE / ("dsh-runtime.cmd" if os.name == "nt" else "dsh-runtime.sh")), profile="sdk", patches=(str(PATCH),), api_key=key,
+                dsh_home=str(home), dsh_bin=str(BASE / ("dsh-runtime.cmd" if os.name == "nt" else "dsh-runtime.sh")), profile="sdk", patches=(str(PATCH), str(patch)), api_key=key,
                 base_url=settings["base_url"], env={"DSH_TELEMETRY_DISABLED": "1", "DSH_TELEMETRY_MODE": "DISABLED",
                 "DSH_PERMISSION_MODE": "workspace-write", "NO_PROXY": "*", "no_proxy": "*",
                 "NODE_USE_ENV_PROXY": "0"}, initialize_timeout_seconds=45,
@@ -349,7 +360,7 @@ def managed_harness(options: dict):
                         stream.close()
 
 
-def save_json(path: Path, value: dict) -> None:
+def save_json(path: Path, value: dict | list) -> None:
     temporary = path.with_name(f".{path.name}-{uuid.uuid4().hex}.tmp")
     try:
         temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -425,6 +436,8 @@ def worker() -> int:
     preflight = None
     try:
         settings = config()
+        if "tuning" in request:
+            settings.update(validate_tuning(request["tuning"], settings))
         workspace = workspace_path(request["workspace"], settings)
         identity = str(workspace).lower() if os.name == "nt" else str(workspace)
         home = (run_dir / "home" if request.get("verify_live") else
@@ -572,8 +585,13 @@ def execute_task(workspace_name: str, task: str, settings: dict, key: str,
         run_id = uuid.uuid4().hex
         run_dir = STATE / "runs" / run_id
         run_dir.mkdir(parents=True)
-        request = {"workspace": workspace_name, "task": task, "session_id": session_id, "run_id": run_id, "verify_live": verify_live}
+        request = {"workspace": workspace_name, "task": task, "session_id": session_id, "run_id": run_id, "verify_live": verify_live,
+                   "tuning": validate_tuning({key: settings[key] for key in TUNING_KEYS if key in settings}, settings)}
         (run_dir / "request.json").write_text(json.dumps(request, ensure_ascii=False, indent=2), encoding="utf-8")
+        status = {"started_at": time.time(), "phase": "running", "coordinator_pid": os.getpid(),
+                  "tuning": request["tuning"], "max_model_steps": settings["max_model_steps"],
+                  "timeout_seconds": settings["timeout_seconds"], "model": settings["model"]}
+        save_json(run_dir / "status.json", status)
         initial = RunMetrics(session_id).snapshot()
         save_json(run_dir / "metrics.json", initial)
         try:
@@ -598,6 +616,9 @@ def execute_task(workspace_name: str, task: str, settings: dict, key: str,
         outcome["session_id"] = session_id
         outcome["workspace"] = str(workspace)
         outcome["continued_from"] = continue_from
+        status.update(phase="completed" if outcome.get("model_completed") else "failed", finished_at=time.time(),
+                      failure_category=outcome.get("failure_category"))
+        save_json(run_dir / "status.json", status)
         registry[session_id] = {"workspace": str(workspace), "latest_run_id": run_id}
         # The dispatch lock also makes this registry update single-writer.
         temporary = registry_path.with_suffix(".tmp")
@@ -691,6 +712,9 @@ def main() -> int:
     sub.add_parser("verify-live", help="One small PAID diagnostic prompt in a fresh workspace; no project files or tools")
     sub.add_parser("set-token", help="Hidden local input; Windows DPAPI or Linux private 0600 file")
     sub.add_parser("_worker", help=argparse.SUPPRESS)
+    panel = sub.add_parser("panel", help="Local dashboard: numeric task telemetry and next-run tuning; no paid requests")
+    panel.add_argument("--port", type=int, default=18763, help="Loopback port (default: 18763)")
+    panel.add_argument("--no-browser", action="store_true", help="Do not open a browser automatically")
     run = sub.add_parser("run", help="Execute an explicitly authorized bounded task")
     run.add_argument("--workspace", required=True, help="Simple isolated workspace name")
     run.add_argument("--task-file", required=True, help="UTF-8 task contract")
@@ -701,6 +725,10 @@ def main() -> int:
             raise BridgeError("Only Windows and Linux are supported; no permission fallback.")
         if sys.platform == "linux":
             os.umask(0o077)
+        if args.command == "panel":
+            from panel import serve
+            serve(args.port, open_browser=not args.no_browser)
+            return 0
         if args.command == "doctor":
             doctor()
             return 0

@@ -14,6 +14,24 @@ This bridge is an experimental Windows/Linux local coordinator, not a hardened m
 - API-key pattern checks and output redaction are defense-in-depth, not general DLP. Task files and tools may contain other secrets; inspect them before dispatch.
 - Timeout/model-step/output caps limit some work, not a currency budget. Cancellation is not rollback.
 
+## Local dashboard
+
+The optional `panel` command binds IPv4 loopback only. It never reads credentials,
+initializes an SDK session, submits a model task, or fetches remote assets. APIs
+project only allowlisted numeric fields, fixed states and run IDs from bounded
+regular-file reads; they do not expose task text, reports, workspace paths or raw
+errors. State symlinks and hardlinks are refused. Historic incomplete runs are
+shown as unfinished rather than assumed active or successful.
+
+Exact Host validation rejects DNS rebinding; Origin and Fetch Metadata checks,
+an HttpOnly SameSite=Strict session cookie, and a separate CSRF header protect
+settings writes. Responses use no-store and a self-only CSP with framing denied.
+Only validated reasoning/compaction controls can be saved, with revision checks
+and atomic private-file replacement. Provider, credentials and permissions cannot
+be edited through the API. These checks do not defend against hostile programs
+running as the same OS user. Do not expose the panel through a reverse proxy or
+port forwarding. Closing its browser tab does not terminate the server or tasks.
+
 ## Publication
 
 Never commit `.state`, `.workspaces`, `.venv`, `node_modules`, `.env*`, private keys, logs, installed skill path mappings, local runtime paths or credential files. Inspect staged data AND every reachable Git revision and archive; ignored files can still be explicitly added.

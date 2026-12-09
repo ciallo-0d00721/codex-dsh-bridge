@@ -1,6 +1,8 @@
 """Numeric-only accounting for the pinned DSH session event protocol."""
 from __future__ import annotations
 
+import time
+
 FIELDS = {
     "inputTokens": "input_tokens", "outputTokens": "output_tokens",
     "cacheReadTokens": "cache_read_tokens", "cacheWriteTokens": "cache_write_tokens",
@@ -40,6 +42,11 @@ class RunMetrics:
         self.incomplete_usage = False
         self.network_codes = set()
         self.network_phases = set()
+        self.context_window_tokens = None
+        self.context_pressure_tokens = None
+        self.compactions = 0
+        self.updated_at = time.time()
+        self.last_event_type = None
 
     def observe_network(self, value: object) -> None:
         """Only accept predefined facts, never raw exception strings or URLs."""
@@ -67,6 +74,10 @@ class RunMetrics:
                 return {}
             self.seen.add(seq)
         kind = event.get("type")
+        self.updated_at = time.time()
+        if kind in {"step/start", "step/end", "turn/start", "turn/end", "assistant/message",
+                    "assistant/attempt", "request/context", "compaction/summary", "compaction/prune"}:
+            self.last_event_type = kind
         data = event.get("data", {})
         if not isinstance(data, dict):
             data = {}
@@ -75,7 +86,16 @@ class RunMetrics:
             self.pending_step = True
         elif kind == "step/end":
             self.pending_step = False
-        if kind in {"assistant/message", "assistant/attempt"}:
+        elif kind == "request/context":
+            window = data.get("contextWindow")
+            self.context_window_tokens = window if type(window) is int and window > 0 else None
+        elif kind == "compaction/summary":
+            self.compactions += 1
+            # A pre-compaction API sample no longer describes the new context.
+            self.context_pressure_tokens = None
+        elif kind == "compaction/prune":
+            self.context_pressure_tokens = None
+        if kind in {"assistant/message", "assistant/attempt"} or (kind == "compaction/summary" and data.get("llmStreamCall") is True):
             self.model_attempts += 1
             usage = counters(data.get("usage"))
             # Failed attempts may have no data.usage. Stream usage is cumulative:
@@ -92,6 +112,10 @@ class RunMetrics:
                     self.observe_reason(chunk.get("reason"))
             usage = usage or stream_usage
             if usage:
+                if kind != "compaction/summary":
+                    self.context_pressure_tokens = (usage["input_tokens"] + usage.get("cache_read_tokens", 0)
+                                                    + usage.get("cache_write_tokens", 0)
+                                                    if "input_tokens" in usage else None)
                 self.reported_requests += 1
                 # The pinned SDK defines optional cache counters as disjoint input.
                 for field in ("cache_read_tokens", "cache_write_tokens"):
@@ -141,6 +165,9 @@ class RunMetrics:
         status = ("not_reported" if not self.reported_requests else "partial"
                   if self.pending_step or self.incomplete_usage else "reported")
         return {"session_id": self.session_id, "model_steps": self.model_steps,
+                "updated_at": self.updated_at, "last_event_type": self.last_event_type,
+                "context_window_tokens": self.context_window_tokens,
+                "context_pressure_tokens": self.context_pressure_tokens, "compactions": self.compactions,
                 "model_attempts": self.model_attempts, "reported_model_requests": self.reported_requests,
                 "usage": usage, "usage_status": status, "last_finish_reason": self.last_finish_reason,
                 "provider_error_code": self.error_code, "http_status": self.http_status,

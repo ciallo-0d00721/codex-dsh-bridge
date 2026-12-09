@@ -9,10 +9,11 @@ import threading
 import unittest
 
 import bridge
+from run_metrics import RunMetrics
 
 
 class RuntimeIntegrationTests(unittest.TestCase):
-    def exercise(self, mode):
+    def exercise(self, mode, *, effort=None, compact=False):
         task_root = bridge.workspace_path("offline-test", bridge.config()).parent
         task_root.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=task_root, prefix="offline-integration-") as folder:
@@ -46,7 +47,7 @@ class RuntimeIntegrationTests(unittest.TestCase):
                         else:
                             path_key = next(k for k in ("file_path", "path", "filePath") if k in props)
                             content_key = next(k for k in ("content", "text") if k in props)
-                            args = {path_key: str(target), content_key: "OFFLINE_RUNTIME_WRITE_OK\n"}
+                            args = {path_key: str(target), content_key: "OFFLINE_RUNTIME_WRITE_OK\n" + ("offline fixture content\n" * 2000 if compact else "")}
                             if mode == "escalate" and len(requests) == 2:
                                 args.update(sandbox_permissions="danger-full-access", justification="Offline negative test of rejected escalation")
                         block = {"type": "tool_use", "id": "tool_offline_1", "name": tool_name, "input": {}}
@@ -59,7 +60,7 @@ class RuntimeIntegrationTests(unittest.TestCase):
                     events = [
                         ("message_start", {"type": "message_start", "message": {"id": "msg_offline", "type": "message",
                          "role": "assistant", "model": "deepseek-flash", "content": [], "stop_reason": None,
-                         "stop_sequence": None, "usage": {"input_tokens": 10, "output_tokens": 0}}}),
+                         "stop_sequence": None, "usage": {"input_tokens": 50000 if compact and len(requests) == 1 else 10, "output_tokens": 0}}}),
                         ("content_block_start", {"type": "content_block_start", "index": 0, "content_block": block}),
                         ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": delta}),
                         ("content_block_stop", {"type": "content_block_stop", "index": 0}),
@@ -80,11 +81,15 @@ class RuntimeIntegrationTests(unittest.TestCase):
             notifications = []
             try:
                 settings = bridge.config()
+                if effort is not None:
+                    settings["reasoning_effort"] = effort
+                if compact:
+                    settings.update(context_compaction_ratio=.02, context_retention_ratio=.01)
                 options = bridge.harness_options(workspace, base / "home", settings, "offline-test-not-a-real-key")
                 options["base_url"] = f"http://127.0.0.1:{server.server_port}"
                 options["request_timeout_seconds"] = 15
                 with bridge.managed_harness(options) as harness:
-                    result = harness.run("Execute the local offline integration fixture.",
+                    result = harness.run("Execute the local offline integration fixture." + (" Offline context fixture." * 10000 if compact else ""),
                                          session_id="offline-test-session", on_notification=notifications.append)
                 if mode == "resume":
                     with bridge.managed_harness(options) as harness:
@@ -99,8 +104,26 @@ class RuntimeIntegrationTests(unittest.TestCase):
                 counted = 0
                 for notification in notifications:
                     counted = bridge.count_model_step(notification, counted, 12)
-                self.assertEqual(counted, len(requests), "Model-step guard must see the actual runtime step events")
-                self.assertEqual(len(requests), 1 if mode == "text" else 3 if mode == "escalate" else 2)
+                summaries = sum(e.get("type") == "compaction/summary" for e in result.events)
+                self.assertEqual(counted, len(requests) - summaries, "Model-step guard must see the actual runtime step events")
+                if compact:
+                    self.assertTrue(any(e.get("type") == "compaction/summary" for e in result.events),
+                                    "Context tuning must trigger actual runtime compaction")
+                    self.assertGreaterEqual(len(requests), 3)
+                    metrics = RunMetrics("offline-test-session")
+                    for notification in notifications:
+                        metrics.observe(notification)
+                    snapshot = metrics.snapshot()
+                    self.assertEqual(snapshot["reported_model_requests"], len(requests))
+                    self.assertEqual(snapshot["context_window_tokens"], 1000000)
+                    self.assertEqual(snapshot["usage"]["total_tokens"], 50000 + 10 * (len(requests) - 1) + 5 * len(requests))
+                else:
+                    self.assertEqual(len(requests), 1 if mode == "text" else 3 if mode == "escalate" else 2)
+                if effort is not None:
+                    for request in requests:
+                        self.assertEqual(request["body"]["thinking"]["type"], "disabled" if effort == "off" else "enabled")
+                        if effort != "off":
+                            self.assertEqual(request["body"]["output_config"]["effort"], effort)
                 self.assertTrue(all(r["path"] == "/v1/messages" for r in requests))
                 for request in requests:
                     self.assertNotIn("dsh_session_log", request["body"])
@@ -110,7 +133,7 @@ class RuntimeIntegrationTests(unittest.TestCase):
                     self.assertNotIn("subagent_fork", names)
                 if mode in {"write", "shell-write"}:
                     self.assertTrue((workspace / "verified.txt").exists(), str(requests[-1]["body"].get("messages", [])[-1:]))
-                    self.assertEqual((workspace / "verified.txt").read_text(), "OFFLINE_RUNTIME_WRITE_OK\n")
+                    self.assertEqual((workspace / "verified.txt").read_text(), "OFFLINE_RUNTIME_WRITE_OK\n" + ("offline fixture content\n" * 2000 if compact else ""))
                 if mode in {"deny", "shell-deny", "escalate"}:
                     self.assertFalse(outside.exists(), "Filesystem-tool workspace boundary failed")
                     tool_results = [b for m in requests[-1]["body"].get("messages", [])
@@ -147,6 +170,14 @@ class RuntimeIntegrationTests(unittest.TestCase):
 
     def test_real_runtime_rejects_full_access_escalation(self):
         self.exercise("escalate")
+
+    def test_panel_reasoning_levels_reach_actual_provider_request(self):
+        for effort in ("off", "low", "high", "max"):
+            with self.subTest(effort=effort):
+                self.exercise("text", effort=effort)
+
+    def test_panel_context_tuning_triggers_real_runtime_compaction(self):
+        self.exercise("write", compact=True)
 
 
 if __name__ == "__main__":

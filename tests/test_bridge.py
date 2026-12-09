@@ -112,7 +112,9 @@ class BridgeUnitTests(unittest.TestCase):
             self.assertIn(item, content)
 
     def test_harness_options_use_full_sdk_and_matching_directory(self):
-        opts = bridge.harness_options(Path("C:/task"), Path("C:/state"), bridge.config())
+        with tempfile.TemporaryDirectory(dir=bridge.STATE) as folder:
+            root = Path(folder)
+            opts = bridge.harness_options(root / "task", root / "home", bridge.config())
         self.assertEqual(opts["profile"], "sdk")
         self.assertEqual(opts["cwd"], opts["runtime_cwd"])
         self.assertEqual(opts["model"], "deepseek-flash")
